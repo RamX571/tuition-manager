@@ -1,274 +1,208 @@
-import React, { useState, useEffect } from 'react';
-import { X, CreditCard, Check, Calendar, IndianRupee, Tag, FileText } from 'lucide-react';
-import type { StudentFeeSummary, PaymentMode, FeePayment } from '../types';
-import {
-  formatCurrency,
-  formatDateISO,
-  formatFriendlyDate,
-  generateReceiptNumber
-} from '../utils/feeCalculations';
+import { useState } from 'react'
+import { Check, Minus, Plus } from 'lucide-react'
+import type { Line, Method, Payment, Receipt } from '../types'
+import { date, money, quote, rid, sid, type Account, validDate } from '../utils/feeCalculations'
+import { Sheet, ErrorText, Pair, Identity, Segments, useAction, useApp, useGuard } from './ui'
+import { acknowledge } from '../db/database'
 
-interface FeeCollectionModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  allSummaries: StudentFeeSummary[];
-  preSelectedSummary?: StudentFeeSummary | null;
-  onPaymentRecorded: (payment: Omit<FeePayment, 'id' | 'createdAt'>) => Promise<FeePayment>;
-}
-
-export const FeeCollectionModal: React.FC<FeeCollectionModalProps> = ({
-  isOpen,
-  onClose,
-  allSummaries,
-  preSelectedSummary,
-  onPaymentRecorded
-}) => {
-  const [selectedStudentId, setSelectedStudentId] = useState<number | ''>('');
-  const [amount, setAmount] = useState<number | string>(1500);
-  const [monthsCount, setMonthsCount] = useState<number>(1);
-  const [paymentDate, setPaymentDate] = useState<string>(formatDateISO(new Date()));
-  const [paymentMode, setPaymentMode] = useState<PaymentMode>('upi');
-  const [note, setNote] = useState<string>('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  // Active summary
-  const currentSummary = allSummaries.find(s => s.student.id === selectedStudentId);
-
-  useEffect(() => {
-    if (preSelectedSummary?.student.id) {
-      setSelectedStudentId(preSelectedSummary.student.id);
-      setAmount(preSelectedSummary.student.monthlyFee);
-      setMonthsCount(1);
-    } else if (allSummaries.length > 0 && selectedStudentId === '') {
-      setSelectedStudentId(allSummaries[0].student.id || '');
-      setAmount(allSummaries[0].student.monthlyFee);
-    }
-  }, [preSelectedSummary, allSummaries, isOpen]);
-
-  // Update amount when student or months count changes
-  const handleStudentChange = (id: number) => {
-    setSelectedStudentId(id);
-    const sum = allSummaries.find(s => s.student.id === id);
-    if (sum) {
-      setAmount(sum.student.monthlyFee * monthsCount);
-    }
-  };
-
-  const handleMonthsChange = (months: number) => {
-    setMonthsCount(months);
-    if (currentSummary) {
-      setAmount(currentSummary.student.monthlyFee * months);
-    }
-  };
-
-  if (!isOpen) return null;
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!currentSummary || !currentSummary.student.id) return;
-
-    try {
-      setIsSubmitting(true);
-      const receiptNo = generateReceiptNumber();
-      const cyclePeriod = currentSummary.nextCycleLabel;
-
-      await onPaymentRecorded({
-        studentId: currentSummary.student.id,
-        amount: Number(amount),
-        paymentDate,
-        mode: paymentMode,
-        monthsCount,
-        cyclePeriod,
-        receiptNumber: receiptNo,
-        note: note.trim()
-      });
-
-      onClose();
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
+export function Allocations({ lines }: { lines: Line[] }) {
+  const { day } = useApp()
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-lg overflow-hidden my-8">
-        {/* Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/50">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-emerald-50 text-emerald-600 flex items-center justify-center">
-              <CreditCard className="w-4 h-4" />
-            </div>
-            <h3 className="text-base font-bold text-slate-900">Record Fee Collection</h3>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-          >
-            <X className="w-5 h-5" />
-          </button>
+    <div className="lines">
+      {lines.map((l) => (
+        <Pair key={l.n} label={date(l.due) + (l.due > day ? ' · Advance' : '')}>
+          {money(l.amount)}
+        </Pair>
+      ))}
+    </div>
+  )
+}
+export function FeeCollectionModal({ a, attempt }: { a: Account; attempt?: Payment }) {
+  const { data, day, pay, open } = useApp()
+  const first = a.next?.amount || 0
+  const [amount, setAmount] = useState(String(attempt?.amount ?? first)),
+    [when, setWhen] = useState(attempt?.date || day)
+  const [method, setMethod] = useState<Method>(attempt?.method || 'Cash')
+  const [submission] = useState(() => attempt?.submission || crypto.randomUUID())
+  const [review, setReview] = useState<Payment>()
+  const { error, run, busy, setError } = useAction()
+  const goodDate = validDate(when) && when >= a.s.admission && when <= day
+  const q = quote(a, /^\d+$/.test(amount) ? Number(amount) : 0)
+  const count = q.ok ? q.lines.length : 0
+  const changed = review && (review.revision !== data.revision || review.asOf !== day)
+  useGuard(!!review || amount !== String(first) || method !== 'Cash' || when !== day, busy)
+  function step(delta: number) {
+    const result = quote(a, 0, Math.max(1, count + delta))
+    if (result.ok) setAmount(String(result.total))
+  }
+  function confirmPayment() {
+    if (!review || changed) return
+    run(async () => {
+      try {
+        const receipt = await pay(review)
+        open({ kind: 'success', id: receipt.id })
+        await acknowledge(submission)
+      } catch (e) {
+        setReview(undefined)
+        throw e
+      }
+    })
+  }
+  return (
+    <Sheet title={review ? 'Review payment' : 'Collect Fees'}>
+      <div className="stack">
+        <Identity s={a.s} />
+        <div className="preview">
+          <Pair label="Total due">{money(a.balance)}</Pair>
+          <Pair label="Overdue months">{a.debt.filter((c) => c.due < day).length}</Pair>
+          <Pair label="Next unpaid">{date(a.next?.due)}</Pair>
         </div>
-
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          {/* Student Selector */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Select Student *
-            </label>
-            <select
-              value={selectedStudentId}
-              onChange={e => handleStudentChange(Number(e.target.value))}
-              className="w-full px-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 font-semibold"
-            >
-              {allSummaries.map(s => (
-                <option key={s.student.id} value={s.student.id}>
-                  {s.student.name} - {formatCurrency(s.student.monthlyFee)}/mo [
-                  {s.status === 'OVERDUE' ? '⚠️ Overdue' : s.status === 'DUE_SOON' ? '⏰ Due Soon' : '✅ Paid'}
-                  ]
-                </option>
-              ))}
-            </select>
-          </div>
-
-          {/* Current Cycle Details Box */}
-          {currentSummary && (
-            <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5 text-xs">
-              <div className="flex justify-between">
-                <span className="text-slate-500">Admission Date:</span>
-                <span className="font-semibold text-slate-800">
-                  {formatFriendlyDate(currentSummary.student.admissionDate)}
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Total Months Paid Till Now:</span>
-                <span className="font-semibold text-slate-800">
-                  {currentSummary.totalMonthsPaid} month(s)
-                </span>
-              </div>
-              <div className="flex justify-between">
-                <span className="text-slate-500">Cycle Due Date:</span>
-                <span
-                  className={`font-bold ${
-                    currentSummary.status === 'OVERDUE'
-                      ? 'text-rose-600'
-                      : currentSummary.status === 'DUE_SOON'
-                      ? 'text-amber-600'
-                      : 'text-slate-800'
-                  }`}
+        {attempt && !review && (
+          <p className="warning">
+            Confirmation was interrupted. No matching receipt found. Check these details before trying
+            again.
+          </p>
+        )}
+        {!review ? (
+          <>
+            <div className="between">
+              <b>Months</b>
+              <div className="counter">
+                <button
+                  className="icon"
+                  aria-label="Fewer months"
+                  disabled={count <= 1}
+                  onClick={() => step(-1)}
                 >
-                  {formatFriendlyDate(currentSummary.nextDueDate)}
-                </span>
+                  <Minus />
+                </button>
+                <strong>{count || '—'}</strong>
+                <button
+                  className="icon"
+                  aria-label="More months"
+                  disabled={!!a.s.stop && count >= a.debt.length}
+                  onClick={() => step(1)}
+                >
+                  <Plus />
+                </button>
               </div>
             </div>
-          )}
-
-          {/* Number of Months & Amount */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Number of Months
-              </label>
-              <div className="flex items-center gap-2">
-                {[1, 2, 3].map(num => (
-                  <button
-                    key={num}
-                    type="button"
-                    onClick={() => handleMonthsChange(num)}
-                    className={`flex-1 py-2 text-xs font-bold rounded-xl border transition-all ${
-                      monthsCount === num
-                        ? 'bg-emerald-600 text-white border-emerald-600 shadow-2xs'
-                        : 'bg-slate-50 text-slate-700 border-slate-200 hover:bg-slate-100'
-                    }`}
-                  >
-                    {num} Mo{num > 1 ? 's' : ''}
-                  </button>
-                ))}
-              </div>
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Amount Received (₹) *
-              </label>
-              <div className="relative">
-                <IndianRupee className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-                <input
-                  type="number"
-                  required
-                  min="0"
-                  value={amount}
-                  onChange={e => setAmount(e.target.value)}
-                  className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500 font-extrabold text-slate-900"
-                />
-              </div>
-            </div>
-          </div>
-
-          {/* Payment Date & Mode */}
-          <div className="grid grid-cols-1 sm:grid-cols-2 gap-4">
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Payment Date *
-              </label>
+            <label>
+              Amount received (₹)
+              <input
+                type="text"
+                inputMode="numeric"
+                value={amount}
+                onChange={(e) => setAmount(e.target.value)}
+              />
+            </label>
+            {!q.ok && (
+              <p className="error" role="alert">
+                Choose complete months.{' '}
+                {q.nearest.length
+                  ? 'Try ' + q.nearest.map(money).join(' or ') + '.'
+                  : 'No more fees are due.'}
+              </p>
+            )}
+            <Segments value={method} items={['Cash', 'UPI']} onChange={(s) => setMethod(s as Method)} />
+            <label>
+              Payment date
               <input
                 type="date"
-                required
-                value={paymentDate}
-                onChange={e => setPaymentDate(e.target.value)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
+                value={when}
+                min={a.s.admission}
+                max={day}
+                onChange={(e) => setWhen(e.target.value)}
               />
-            </div>
-
-            <div>
-              <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-                Payment Mode
-              </label>
-              <select
-                value={paymentMode}
-                onChange={e => setPaymentMode(e.target.value as PaymentMode)}
-                className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
-              >
-                <option value="upi">UPI (GPay / PhonePe / Paytm)</option>
-                <option value="cash">Cash</option>
-                <option value="bank_transfer">Bank Transfer / NEFT</option>
-                <option value="other">Other</option>
-              </select>
-            </div>
-          </div>
-
-          {/* Note / Memo */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Note (Optional)
             </label>
-            <input
-              type="text"
-              value={note}
-              onChange={e => setNote(e.target.value)}
-              placeholder="e.g. Paid in full for upcoming month"
-              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-emerald-500"
-            />
+            {!goodDate && <p className="error">Choose a date between admission and today.</p>}
+          </>
+        ) : (
+          <div>
+            <Pair label={method + ' · ' + date(when)}>{money(Number(amount))}</Pair>
+            <small>Record only money already received.</small>
           </div>
-
-          {/* Actions */}
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold rounded-xl text-slate-600 hover:bg-slate-100"
-            >
-              Cancel
-            </button>
-            <button
-              type="submit"
-              disabled={isSubmitting || !currentSummary}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-xl bg-emerald-600 text-white hover:bg-emerald-700 disabled:opacity-50 transition-colors shadow-2xs"
-            >
-              <Check className="w-4 h-4" />
-              Confirm Payment
-            </button>
+        )}
+        {q.ok && (
+          <div>
+            <h3>Covered due dates</h3>
+            <Allocations lines={q.lines} />
+            <div className="preview">
+              <Pair label="Toward debt">{money(q.debt)}</Pair>
+              <Pair label="New advance">{money(q.advance)}</Pair>
+              <Pair label="Remaining due">{money(a.balance - q.debt)}</Pair>
+            </div>
           </div>
-        </form>
+        )}
+        {changed && <p className="warning">Records or date changed. Review again before saving.</p>}
+        <ErrorText text={error} />
+        {!review ? (
+          <button
+            className="primary"
+            disabled={!q.ok || !goodDate || busy}
+            onClick={() => {
+              setError('')
+              setReview({
+                amount: Number(amount),
+                date: when,
+                studentId: a.s.id,
+                submission,
+                method,
+                revision: data.revision,
+                asOf: day,
+              })
+            }}
+          >
+            Review payment
+          </button>
+        ) : (
+          <>
+            <button
+              className="primary"
+              disabled={busy || changed || !q.ok || !goodDate}
+              onClick={confirmPayment}
+            >
+              {busy ? 'Saving…' : 'Confirm ' + money(Number(amount))}
+            </button>
+            <button className="plain" disabled={busy} onClick={() => setReview(undefined)}>
+              Edit payment
+            </button>
+          </>
+        )}
       </div>
-    </div>
-  );
-};
+    </Sheet>
+  )
+}
+export function Success({ a, r }: { a: Account; r: Receipt }) {
+  const { close } = useApp()
+  return (
+    <Sheet title="Payment recorded">
+      <div className="stack">
+        <div className="center">
+          <div className="check">
+            <Check size={36} />
+          </div>
+          <h2>{money(r.amount)}</h2>
+          <p>
+            {r.name} · {sid(r.studentId)}
+          </p>
+          <small>
+            {rid(r.id)} · {r.method} · {date(r.date)}
+          </small>
+        </div>
+        <Allocations lines={r.lines} />
+        <div className="preview">
+          <Pair label="Remaining due">{money(a.balance)}</Pair>
+          <Pair label="Advance">{money(a.advance)}</Pair>
+          <Pair label="Next unpaid date">{date(a.next?.due)}</Pair>
+        </div>
+        <button className="primary" onClick={() => close()}>
+          Done
+        </button>
+        <button className="soft" onClick={() => close('receipt/' + r.id)}>
+          View receipt
+        </button>
+      </div>
+    </Sheet>
+  )
+}

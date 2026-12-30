@@ -1,50 +1,69 @@
-export type FeeStatus = 'PAID' | 'DUE_SOON' | 'OVERDUE';
-
-export type PaymentMode = 'cash' | 'upi' | 'bank_transfer' | 'other';
-
 export interface Student {
-  id?: number;
-  name: string;
-  admissionDate: string; // YYYY-MM-DD
-  monthlyFee: number;
-  notes?: string;
-  active: boolean;
-  createdAt: string;
+  id: number
+  name: string
+  village: string
+  admission: string
+  stop?: string
+  revision: number
+  // Only present for service periods already started in the old app.
+  legacy?: { through: string; rate: number; notes?: string }
 }
 
-export interface FeePayment {
-  id?: number;
-  studentId: number;
-  amount: number;
-  paymentDate: string; // YYYY-MM-DD
-  mode: PaymentMode;
-  /** Month of the fee cycle in YYYY-MM form; optional. */
-  billingMonth?: string;
-  monthsCount: number; // usually 1
-  cyclePeriod: string; // e.g. "15 Oct 2026 - 14 Nov 2026"
-  receiptNumber: string;
-  note?: string;
-  createdAt: string;
+export type Method = 'Cash' | 'UPI'
+export interface Line {
+  n: number
+  due: string
+  amount: number
 }
-
-export interface StudentFeeSummary {
-  student: Student;
-  totalPaidAmount: number;
-  totalMonthsPaid: number;
-  lastPaymentDate: string | null;
-  nextDueDate: string; // YYYY-MM-DD
-  nextCycleLabel: string; // e.g. "Month 3 (12 Nov 2026 - 11 Dec 2026)"
-  status: FeeStatus;
-  daysDifference: number; // >0: days overdue, <0: days until due, 0: due today
-  currentDueAmount: number;
+export interface Receipt {
+  id: number
+  submission: string
+  studentId: number
+  name: string
+  village: string
+  date: string
+  created: string
+  amount: number
+  method: Method | 'Bank transfer' | 'Other'
+  lines: Line[]
+  reversal?: { id: string; receiptId: number; reason: string; created: string }
+  legacy?: { number: string; period: string; note?: string }
 }
-
-export interface DashboardMetrics {
-  totalStudents: number;
-  totalMonthlyRevenue: number;
-  collectedThisMonth: number;
-  overdueCount: number;
-  dueSoonCount: number;
-  paidCount: number;
-  overdueAmount: number;
+export interface Rate {
+  start: string
+  amount: number
+}
+export interface Settings {
+  tuition: string
+  teacher: string
+  timezone: 'Asia/Kolkata'
+  theme: 'System' | 'Light' | 'Dark'
+  solid: boolean
+  still: boolean
+  tomorrow: boolean
+  due: boolean
+}
+export interface Meta {
+  revision: number
+  nextStudent: number
+  nextReceipt: number
+  rates: Rate[]
+  settings: Settings
+  read: string[]
+  backup?: string
+  restored?: string
+  started: string
+}
+export interface Ledger extends Meta {
+  students: Student[]
+  receipts: Receipt[]
+}
+export interface Payment {
+  studentId: number
+  amount: number
+  date: string
+  method: Method
+  submission: string
+  revision: number
+  asOf: string
 }
