@@ -1,60 +1,25 @@
-const CACHE_NAME = 'tuition-manager-v5';
-const PRECACHE_ASSETS = [
-  '/tuition-manager/',
-  '/tuition-manager/index.html',
-  '/tuition-manager/manifest.json',
-  '/tuition-manager/manifest.webmanifest',
-  '/tuition-manager/icon-192.png',
-  '/tuition-manager/icon-512.png',
-  '/tuition-manager/icon-maskable.png'
-];
-
+const files = ['__ASSETS__']
+const name = 'tuition-manager-__VERSION__'
+const scope = self.registration.scope
 self.addEventListener('install', (event) => {
-  event.waitUntil(
-    caches.open(CACHE_NAME).then((cache) => {
-      return cache.addAll(PRECACHE_ASSETS).catch((err) => {
-        console.warn('Pre-cache partial failure:', err);
-      });
-    })
-  );
-  self.skipWaiting();
-});
-
+  event.waitUntil(caches.open(name).then((cache) => cache.addAll(files)))
+})
+self.addEventListener('message', (event) => {
+  if (event.data === 'activate') self.skipWaiting()
+})
 self.addEventListener('activate', (event) => {
   event.waitUntil(
-    caches.keys().then((keys) => {
-      return Promise.all(
-        keys.map((key) => {
-          if (key !== CACHE_NAME) {
-            return caches.delete(key);
-          }
-        })
-      );
-    }).then(() => self.clients.claim())
-  );
-});
-
+    (async () => {
+      for (const key of await caches.keys()) {
+        if (key.startsWith('tuition-manager-') && key !== name) await caches.delete(key)
+      }
+      await self.clients.claim()
+    })(),
+  )
+})
 self.addEventListener('fetch', (event) => {
-  if (event.request.method !== 'GET') return;
-
-  event.respondWith(
-    fetch(event.request)
-      .then((networkResponse) => {
-        if (networkResponse && networkResponse.status === 200 && networkResponse.type === 'basic') {
-          const resClone = networkResponse.clone();
-          caches.open(CACHE_NAME).then((cache) => {
-            cache.put(event.request, resClone);
-          });
-        }
-        return networkResponse;
-      })
-      .catch(() => {
-        return caches.match(event.request).then((cached) => {
-          if (cached) return cached;
-          if (event.request.mode === 'navigate') {
-            return caches.match('/tuition-manager/index.html') || caches.match('/tuition-manager/');
-          }
-        });
-      })
-  );
-});
+  const { request } = event
+  if (request.method !== 'GET' || !request.url.startsWith(scope)) return
+  const key = request.mode === 'navigate' ? scope : request.url
+  event.respondWith(caches.open(name).then(async (cache) => (await cache.match(key)) || fetch(request)))
+})
