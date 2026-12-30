@@ -1,134 +1,150 @@
-import React from 'react';
-import { X, Printer, Share2, CheckCircle2, GraduationCap, Calendar, Receipt } from 'lucide-react';
-import type { FeePayment, Student } from '../types';
-import { formatCurrency, formatFriendlyDate } from '../utils/feeCalculations';
+import { useState } from 'react'
+import { Copy, MessageCircle, Printer } from 'lucide-react'
+import { fmt, money, reverse, sum, timestamp } from '../utils/feeCalculations'
+import { mode, Pair, Sheet, useApp } from './shared'
+import { Allocations } from './FeeCollectionModal'
+import { load } from '../db/database'
+import { today } from '../utils/feeCalculations'
 
-interface ReceiptModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  payment: FeePayment | null;
-  student: Student | null;
+export function ReceiptView({ id }: { id: number }) {
+  const { v, go, show } = useApp()
+  const r = v.payments.find((r) => r.id === id)
+  if (!r) return <p>Receipt unavailable</p>
+  return (
+    <>
+      <section className="card">
+        <h2>{r.receiptNumber}</h2>
+        <b>{r.name}</b>
+        <small>{r.village}</small>
+        <Pair label="Amount">{money(r.amount)}</Pair>
+        <Pair label="Payment date">{fmt(r.paymentDate)}</Pair>
+        <Pair label="Recorded">{timestamp(r.createdAt)}</Pair>
+        <Pair label="Method">{mode(r.mode)}</Pair>
+        {r.note && <p>{r.note}</p>}
+        {r.reversal && (
+          <div className="error">
+            <b>Reversed · {timestamp(r.reversal.createdAt)}</b>
+            <p>{r.reversal.reason}</p>
+          </div>
+        )}
+        <button className="link" onClick={() => go('profile/' + r.studentId)}>
+          Current profile
+        </button>
+      </section>
+      <section className="card">
+        <h2>Covered dates</h2>
+        {r.lines.length ? (
+          <Allocations lines={r.lines} />
+        ) : (
+          <p>
+            Legacy payment with no clear allocation. Check the original records before reversing or
+            re-entering it.
+          </p>
+        )}
+      </section>
+      <button className="soft" onClick={() => window.print()}>
+        <Printer />
+        Print receipt
+      </button>
+      {!r.reversal && (
+        <button className="danger" onClick={() => show({ kind: 'reverse', id })}>
+          Reverse receipt
+        </button>
+      )}
+    </>
+  )
+}
+export function Reverse({ id }: { id: number }) {
+  const { v, save, busy, close, notify } = useApp()
+  const [reason, setReason] = useState('')
+  const r = v.payments.find((r) => r.id === id)!
+  const debt = sum(r.lines.filter((l) => l.due <= v.day))
+  return (
+    <Sheet title="Reverse receipt">
+      <b>
+        {r.name} · {r.receiptNumber}
+      </b>
+      <Allocations lines={r.lines} />
+      <Pair label="Debt restored">{money(debt)}</Pair>
+      <Pair label="Advance removed">{money(sum(r.lines) - debt)}</Pair>
+      <label>
+        Reason
+        <input value={reason} onChange={(e) => setReason(e.target.value)} />
+      </label>
+      <small>
+        This preserves the original receipt and reopens its months. It cannot return money through a
+        bank.
+      </small>
+      <button
+        className="danger"
+        disabled={!reason.trim() || busy || !!r.reversal}
+        onClick={async () => {
+          if (await save((l) => reverse(l, id, reason))) {
+            close()
+            notify('Receipt reversed')
+          }
+        }}
+      >
+        Reverse {money(r.amount)}
+      </button>
+    </Sheet>
+  )
 }
 
-export const ReceiptModal: React.FC<ReceiptModalProps> = ({
-  isOpen,
-  onClose,
-  payment,
-  student
-}) => {
-  if (!isOpen || !payment || !student) return null;
-
-  const handlePrint = () => {
-    window.print();
-  };
-
+export function Reminder({ id, soon }: { id: number; soon: boolean }) {
+  const { v, notify } = useApp()
+  const a = v.accounts.find((a) => a.p.id === id)
+  const l = soon ? a?.alerts.find((l) => l.state === 'Tomorrow') : a?.debt[a.debt.length - 1]
+  if (!a || !l) return <Sheet title="Reminder">No unpaid fee for this date.</Sheet>
+  const amount = money(soon ? l.amount : a.balance),
+    d = fmt(l.due, 'long')
+  const signature = [v.meta.settings.teacher, v.meta.settings.tuition].filter(Boolean).join(' · ')
+  const message =
+    (soon
+      ? 'Hello, the ' + amount + ' tuition fee for ' + a.p.name + ' is due on ' + d + '. Thank you.'
+      : 'Hello, ' +
+        a.p.name +
+        ' has ' +
+        amount +
+        ' in unpaid tuition fees through ' +
+        d +
+        '. Please arrange payment. Thank you.') + (signature ? ' ' + signature : '')
+  async function share(copy: boolean) {
+    try {
+      if (today() !== v.day || (await load()).meta.revision !== v.meta.revision) {
+        notify('Records changed. Reopen this reminder.')
+        return
+      }
+      if (copy) {
+        await navigator.clipboard.writeText(message)
+        notify('Message copied')
+      } else if (!navigator.onLine) notify('Offline. Copy the message instead.')
+      else
+        window.open(
+          'https://wa.me/?text=' + encodeURIComponent(message),
+          '_blank',
+          'noopener,noreferrer',
+        )
+    } catch {
+      notify('Select the text to copy manually.')
+    }
+  }
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-2xl w-full max-w-md overflow-hidden my-8">
-        {/* Header Controls (Don't print) */}
-        <div className="flex items-center justify-between px-6 py-3.5 border-b border-slate-100 bg-slate-50/70 print:hidden">
-          <span className="text-xs font-bold text-slate-500 uppercase tracking-wider">
-            Fee Receipt Preview
-          </span>
-          <div className="flex items-center gap-2">
-            <button
-              onClick={handlePrint}
-              className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-indigo-50 text-indigo-600 hover:bg-indigo-100 transition-colors"
-            >
-              <Printer className="w-3.5 h-3.5" />
-              Print
-            </button>
-            <button
-              onClick={onClose}
-              className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-        </div>
-
-        {/* Printable Receipt Paper */}
-        <div id="receipt-paper" className="p-6 sm:p-8 space-y-6 bg-white">
-          {/* Institute Header */}
-          <div className="text-center pb-4 border-b-2 border-dashed border-slate-200">
-            <div className="w-12 h-12 mx-auto mb-2 rounded-2xl bg-indigo-600 text-white flex items-center justify-center shadow-md shadow-indigo-100">
-              <GraduationCap className="w-6 h-6" />
-            </div>
-            <h2 className="text-xl font-black text-slate-900 tracking-tight">
-              TUITION FEE RECEIPT
-            </h2>
-            <p className="text-xs text-slate-500 mt-0.5">
-              Official Payment Acknowledgment
-            </p>
-          </div>
-
-          {/* Receipt Meta */}
-          <div className="grid grid-cols-2 text-xs gap-y-2 text-slate-600">
-            <div>
-              <span className="text-slate-400 block text-2xs uppercase">Receipt No:</span>
-              <span className="font-mono font-bold text-slate-900">{payment.receiptNumber}</span>
-            </div>
-            <div className="text-right">
-              <span className="text-slate-400 block text-2xs uppercase">Payment Date:</span>
-              <span className="font-bold text-slate-900">{formatFriendlyDate(payment.paymentDate)}</span>
-            </div>
-            <div>
-              <span className="text-slate-400 block text-2xs uppercase">Payment Mode:</span>
-              <span className="font-bold uppercase text-slate-900">{payment.mode}</span>
-            </div>
-            <div className="text-right">
-              <span className="text-slate-400 block text-2xs uppercase">Status:</span>
-              <span className="inline-flex items-center gap-1 font-bold text-emerald-600">
-                <CheckCircle2 className="w-3 h-3" /> Paid
-              </span>
-            </div>
-          </div>
-
-          {/* Student Info Box */}
-          <div className="p-3.5 rounded-xl bg-slate-50 border border-slate-200/80 space-y-1.5 text-xs">
-            <div className="flex justify-between">
-              <span className="text-slate-500">Student Name:</span>
-              <span className="font-bold text-slate-900">{student.name}</span>
-            </div>
-            {payment.cyclePeriod && (
-              <div className="flex justify-between">
-                <span className="text-slate-500">Period Covered:</span>
-                <span className="font-medium text-slate-800">{payment.cyclePeriod}</span>
-              </div>
-            )}
-          </div>
-
-          {/* Amount Box */}
-          <div className="p-4 rounded-xl bg-emerald-50 border border-emerald-200 text-center">
-            <span className="text-xs font-bold text-emerald-700 uppercase tracking-wider block">
-              Total Amount Received
-            </span>
-            <div className="text-3xl font-black text-emerald-700 mt-1">
-              {formatCurrency(payment.amount)}
-            </div>
-            <span className="text-2xs font-medium text-emerald-600/80 mt-1 block">
-              Covered {payment.monthsCount} Month{payment.monthsCount > 1 ? 's' : ''} Tuition Fee
-            </span>
-          </div>
-
-          {payment.note && (
-            <p className="text-xs text-slate-500 italic text-center">
-              "{payment.note}"
-            </p>
-          )}
-
-          {/* Footer Signature */}
-          <div className="pt-6 border-t border-slate-100 flex items-center justify-between text-2xs text-slate-400">
-            <div>
-              <span>Generated digitally via Tuition Manager</span>
-            </div>
-            <div className="text-right">
-              <div className="w-24 border-b border-slate-300 mb-1"></div>
-              <span>Authorized Signature</span>
-            </div>
-          </div>
-        </div>
-      </div>
-    </div>
-  );
-};
+    <Sheet title="WhatsApp reminder">
+      <Pair label={a.p.name}>{amount}</Pair>
+      <Pair label={soon ? 'Due tomorrow' : 'Unpaid through'}>{d}</Pair>
+      <p className="inset message">{message}</p>
+      <button className="primary" onClick={() => share(false)}>
+        <MessageCircle />
+        Choose WhatsApp contact
+      </button>
+      <button className="soft" onClick={() => share(true)}>
+        <Copy />
+        Copy message
+      </button>
+      <small>
+        WhatsApp needs a connection. Choose the correct conversation and press Send yourself.
+      </small>
+    </Sheet>
+  )
+}

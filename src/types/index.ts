@@ -1,50 +1,61 @@
-export type FeeStatus = 'PAID' | 'DUE_SOON' | 'OVERDUE';
-
-export type PaymentMode = 'cash' | 'upi' | 'bank_transfer' | 'other';
-
-export interface Student {
-  id?: number;
-  name: string;
-  admissionDate: string; // YYYY-MM-DD
-  monthlyFee: number;
-  notes?: string;
-  active: boolean;
-  createdAt: string;
+export type Student = {
+  id: number
+  name: string
+  village: string
+  admissionDate: string
+  stop?: string
+  createdAt: string
+  notes?: string
+  historicalFee?: { before: string; rate: number }
 }
 
-export interface FeePayment {
-  id?: number;
-  studentId: number;
-  amount: number;
-  paymentDate: string; // YYYY-MM-DD
-  mode: PaymentMode;
-  /** Month of the fee cycle in YYYY-MM form; optional. */
-  billingMonth?: string;
-  monthsCount: number; // usually 1
-  cyclePeriod: string; // e.g. "15 Oct 2026 - 14 Nov 2026"
-  receiptNumber: string;
-  note?: string;
-  createdAt: string;
+export type Allocation = { n: number; due: string; amount: number }
+export type Payment = {
+  id: number
+  studentId: number
+  name: string
+  village: string
+  paymentDate: string
+  createdAt: string
+  amount: number
+  mode: 'cash' | 'upi' | 'bank_transfer' | 'other'
+  submission: string
+  receiptNumber: string
+  lines: Allocation[]
+  reversal?: { id: string; receiptId: number; reason: string; createdAt: string }
+  legacy?: boolean
+  note?: string
 }
 
-export interface StudentFeeSummary {
-  student: Student;
-  totalPaidAmount: number;
-  totalMonthsPaid: number;
-  lastPaymentDate: string | null;
-  nextDueDate: string; // YYYY-MM-DD
-  nextCycleLabel: string; // e.g. "Month 3 (12 Nov 2026 - 11 Dec 2026)"
-  status: FeeStatus;
-  daysDifference: number; // >0: days overdue, <0: days until due, 0: due today
-  currentDueAmount: number;
+export type Settings = {
+  teacher: string
+  tuition: string
+  theme: 'System' | 'Light' | 'Dark'
+  solid: boolean
+  still: boolean
+  tomorrow: boolean
+  today: boolean
 }
 
-export interface DashboardMetrics {
-  totalStudents: number;
-  totalMonthlyRevenue: number;
-  collectedThisMonth: number;
-  overdueCount: number;
-  dueSoonCount: number;
-  paidCount: number;
-  overdueAmount: number;
+export type Meta = {
+  revision: number
+  lastId: number
+  read: string[]
+  schedule: { start: string; rate: number }[]
+  settings: Settings
+  backup?: string
+  restored?: string
+}
+
+export type Ledger = {
+  students: Student[]
+  payments: Payment[]
+  meta: Meta
+}
+
+export type Cycle = Allocation & {
+  start: string
+  state: 'Overdue' | 'Due today' | 'Tomorrow' | 'Future' | 'Paid' | 'Prepaid'
+  receipt?: Payment
+  key: string
 }

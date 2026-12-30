@@ -1,271 +1,194 @@
-import React, { useState, useMemo } from 'react';
-import {
-  Search,
-  Plus,
-  CreditCard,
-  Eye,
-  Edit2,
-  Trash2,
-  AlertCircle,
-  Clock,
-  CheckCircle2
-} from 'lucide-react';
-import type { StudentFeeSummary } from '../types';
-import { formatCurrency, formatFriendlyDate } from '../utils/feeCalculations';
+import { useState } from 'react'
+import { ChevronRight, Plus, SlidersHorizontal } from 'lucide-react'
+import { code, fmt, money, tidy, type Account } from '../utils/feeCalculations'
+import { Choices, Identity, Pair, SearchField, Select, Tag, useApp } from './shared'
+import { StudentDetails } from './StudentDetailsModal'
 
-interface StudentsListProps {
-  summaries: StudentFeeSummary[];
-  onOpenAddStudent: () => void;
-  onEditStudent: (summary: StudentFeeSummary) => void;
-  onDeleteStudent: (studentId: number, studentName: string) => void;
-  onOpenCollectFee: (summary: StudentFeeSummary) => void;
-  onViewStudentDetails: (summary: StudentFeeSummary) => void;
-}
+export const oldest = (a: Account, b: Account) =>
+  (a.debt[0]?.due || 'z').localeCompare(b.debt[0]?.due || 'z') || a.p.id - b.p.id
+export const match = (a: Account, q: string) =>
+  [a.p.name, a.p.village, code(a.p.id)].some((x) => tidy(x).includes(tidy(q)))
+const byBalance = (a: Account, b: Account) => b.balance - a.balance || a.p.id - b.p.id
 
-export const StudentsList: React.FC<StudentsListProps> = ({
-  summaries,
-  onOpenAddStudent,
-  onEditStudent,
-  onDeleteStudent,
-  onOpenCollectFee,
-  onViewStudentDetails
-}) => {
-  const [searchTerm, setSearchTerm] = useState('');
-  const [statusFilter, setStatusFilter] = useState<string>('ALL');
-
-  // Filtered students
-  const filteredSummaries = useMemo(() => {
-    return summaries.filter(s => {
-      const matchSearch = s.student.name.toLowerCase().includes(searchTerm.toLowerCase());
-
-      const matchStatus =
-        statusFilter === 'ALL'
-          ? true
-          : statusFilter === 'INACTIVE'
-          ? !s.student.active
-          : s.status === statusFilter && s.student.active;
-
-      return matchSearch && matchStatus;
-    });
-  }, [summaries, searchTerm, statusFilter]);
-
-  const overdueCount = summaries.filter(s => s.status === 'OVERDUE' && s.student.active).length;
-  const dueSoonCount = summaries.filter(s => s.status === 'DUE_SOON' && s.student.active).length;
-  const paidCount = summaries.filter(s => s.status === 'PAID' && s.student.active).length;
-
+export function StudentsList({
+  pending = false,
+  highest = false,
+}: {
+  pending?: boolean
+  highest?: boolean
+}) {
+  const { v, go, show } = useApp()
+  const [query, setQuery] = useState('')
+  const [status, setStatus] = useState('All')
+  const [village, setVillage] = useState('All villages')
+  const [when, setWhen] = useState('Any date')
+  const [sort, setSort] = useState(pending ? (highest ? 'Highest debt' : 'Oldest first') : 'Name')
+  const [open, setOpen] = useState(false)
+  const [detail, setDetail] = useState(0)
+  const villages = [
+    'All villages',
+    ...new Set(
+      v.accounts
+        .map((a) => a.p.village)
+        .filter(Boolean)
+        .sort(),
+    ),
+  ]
+  const list = (pending ? v.pending : v.accounts)
+    .filter((a) => {
+      if (!match(a, query) || (village !== villages[0] && a.p.village !== village)) return false
+      if (pending)
+        return (
+          (status === 'All' || (status === 'Inactive') === !!a.p.stop) &&
+          (when === 'Any date' || a.debt.some((l) => l.state === when))
+        )
+      if (status === 'Inactive') return !!a.p.stop
+      return (
+        !a.p.stop &&
+        (status === 'All' ||
+          a.status === status ||
+          (status === 'Upcoming' && a.alerts.some((l) => l.state === 'Tomorrow')))
+      )
+    })
+    .sort(
+      sort === 'Highest debt'
+        ? byBalance
+        : sort === 'Oldest first'
+          ? oldest
+          : sort === 'Admission date'
+            ? (a, b) => b.p.admissionDate.localeCompare(a.p.admissionDate)
+            : (a, b) => a.p.name.localeCompare(b.p.name),
+    )
+  const clear = () => {
+    setQuery('')
+    setStatus('All')
+    setVillage(villages[0])
+    setWhen('Any date')
+  }
+  if (pending && !v.pending.length)
+    return (
+      <section className="card">
+        <h2>All due fees collected</h2>
+        <button className="primary" onClick={() => go('collection/history')}>
+          Payment history
+        </button>
+      </section>
+    )
   return (
-    <div className="space-y-5">
-      {/* Top Header & Actions */}
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-4">
-        <div>
-          <h2 className="text-xl font-bold text-slate-900">Student Directory</h2>
-          <p className="text-xs text-slate-500">
-            Student list, dynamic 1-month fee cycles aur payment statuses
-          </p>
-        </div>
-        <button
-          onClick={onOpenAddStudent}
-          className="inline-flex items-center justify-center gap-2 px-4 py-2.5 text-xs font-bold rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 shadow-xs transition-colors self-start sm:self-auto"
-        >
-          <Plus className="w-4 h-4" />
-          Add New Student
+    <>
+      <SearchField value={query} set={setQuery} />
+      <Choices
+        list={
+          pending ? ['All', 'Active', 'Inactive'] : ['All', 'Paid', 'Pending', 'Upcoming', 'Inactive']
+        }
+        value={status}
+        set={setStatus}
+      />
+      <div className="row">
+        <b>
+          {list.length} student{list.length !== 1 ? 's' : ''}
+          {pending ? ' · ' + money(list.reduce((t, a) => t + a.balance, 0)) : ''}
+        </b>
+        <button className="link" aria-expanded={open} onClick={() => setOpen(!open)}>
+          <SlidersHorizontal size={17} />
+          {sort}
         </button>
       </div>
-
-      {/* Filter Tabs & Search Bar */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-4 shadow-2xs space-y-3">
-        {/* Search Input */}
-        <div className="relative">
-          <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-          <input
-            type="text"
-            value={searchTerm}
-            onChange={e => setSearchTerm(e.target.value)}
-            placeholder="Search by student name..."
-            className="w-full pl-9 pr-4 py-2 text-xs sm:text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white transition-all"
-          />
-        </div>
-
-        {/* Status Filter Chips */}
-        <div className="flex flex-wrap gap-2 pt-1 border-t border-slate-100">
-          <button
-            onClick={() => setStatusFilter('ALL')}
-            className={`px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              statusFilter === 'ALL'
-                ? 'bg-slate-900 text-white shadow-2xs'
-                : 'bg-slate-100 text-slate-600 hover:bg-slate-200'
-            }`}
-          >
-            All ({summaries.length})
-          </button>
-
-          <button
-            onClick={() => setStatusFilter('OVERDUE')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              statusFilter === 'OVERDUE'
-                ? 'bg-rose-600 text-white shadow-2xs'
-                : 'bg-rose-50 text-rose-700 hover:bg-rose-100 border border-rose-200'
-            }`}
-          >
-            <AlertCircle className="w-3.5 h-3.5" />
-            Overdue ({overdueCount})
-          </button>
-
-          <button
-            onClick={() => setStatusFilter('DUE_SOON')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              statusFilter === 'DUE_SOON'
-                ? 'bg-amber-600 text-white shadow-2xs'
-                : 'bg-amber-50 text-amber-700 hover:bg-amber-100 border border-amber-200'
-            }`}
-          >
-            <Clock className="w-3.5 h-3.5" />
-            Due Soon ({dueSoonCount})
-          </button>
-
-          <button
-            onClick={() => setStatusFilter('PAID')}
-            className={`inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold transition-all ${
-              statusFilter === 'PAID'
-                ? 'bg-emerald-600 text-white shadow-2xs'
-                : 'bg-emerald-50 text-emerald-700 hover:bg-emerald-100 border border-emerald-200'
-            }`}
-          >
-            <CheckCircle2 className="w-3.5 h-3.5" />
-            Paid ({paidCount})
-          </button>
-        </div>
-      </div>
-
-      {/* Students Card Grid */}
-      {filteredSummaries.length === 0 ? (
-        <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center">
-          <p className="text-base font-bold text-slate-700">Koi student nahi mila</p>
-          <p className="text-xs text-slate-400 mt-1">
-            Search keyword change karein ya naya student add karein.
-          </p>
-          <button
-            onClick={onOpenAddStudent}
-            className="mt-4 inline-flex items-center gap-1.5 px-4 py-2 text-xs font-semibold rounded-xl bg-indigo-600 text-white hover:bg-indigo-700"
-          >
-            <Plus className="w-4 h-4" />
-            Add Student
-          </button>
-        </div>
-      ) : (
-        <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-4">
-          {filteredSummaries.map(summary => {
-            const { student, status, daysDifference, nextDueDate } = summary;
-
-            let badgeBg = 'bg-emerald-50 text-emerald-700 border-emerald-200';
-            let badgeIcon = <CheckCircle2 className="w-3.5 h-3.5 text-emerald-600" />;
-            let badgeText = 'Paid / Up-to-date';
-
-            if (status === 'OVERDUE') {
-              badgeBg = 'bg-rose-50 text-rose-700 border-rose-200';
-              badgeIcon = <AlertCircle className="w-3.5 h-3.5 text-rose-600" />;
-              badgeText = `${daysDifference} days overdue`;
-            } else if (status === 'DUE_SOON') {
-              badgeBg = 'bg-amber-50 text-amber-700 border-amber-200';
-              badgeIcon = <Clock className="w-3.5 h-3.5 text-amber-600" />;
-              badgeText = daysDifference === 0 ? 'Due Today' : `Due in ${Math.abs(daysDifference)} days`;
+      {open && (
+        <div className="card filters">
+          <Select label="Village" list={villages} value={village} set={setVillage} />
+          <Select
+            label="Sort by"
+            list={
+              pending ? ['Oldest first', 'Highest debt'] : ['Name', 'Admission date', 'Highest debt']
             }
-
-            return (
-              <div
-                key={student.id}
-                className="bg-white rounded-2xl border border-slate-200/80 p-4 sm:p-5 shadow-2xs hover:shadow-md transition-shadow flex flex-col justify-between"
-              >
-                <div>
-                  {/* Card Header: Name + Status Badge */}
-                  <div className="flex items-start justify-between gap-2 mb-2">
-                    <h3
-                      onClick={() => onViewStudentDetails(summary)}
-                      className="text-base font-bold text-slate-900 hover:text-indigo-600 cursor-pointer transition-colors"
-                    >
-                      {student.name}
-                    </h3>
-
-                    <span
-                      className={`inline-flex items-center gap-1 px-2.5 py-1 text-2xs font-bold rounded-full border ${badgeBg}`}
-                    >
-                      {badgeIcon}
-                      <span>{badgeText}</span>
-                    </span>
-                  </div>
-
-                  {/* Student Details Grid */}
-                  <div className="space-y-1.5 py-2.5 text-xs text-slate-600 border-t border-b border-slate-100 my-2">
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Monthly Fee:</span>
-                      <span className="font-extrabold text-slate-900 text-sm">
-                        {formatCurrency(student.monthlyFee)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Admission Date:</span>
-                      <span className="font-medium text-slate-700">
-                        {formatFriendlyDate(student.admissionDate)}
-                      </span>
-                    </div>
-
-                    <div className="flex items-center justify-between">
-                      <span className="text-slate-400">Next Fee Due:</span>
-                      <span
-                        className={`font-bold ${
-                          status === 'OVERDUE'
-                            ? 'text-rose-600'
-                            : status === 'DUE_SOON'
-                            ? 'text-amber-600'
-                            : 'text-slate-700'
-                        }`}
-                      >
-                        {formatFriendlyDate(nextDueDate)}
-                      </span>
-                    </div>
-                  </div>
-                </div>
-
-                {/* Card Action Footer */}
-                <div className="pt-2 flex items-center justify-between gap-2">
-                  <div className="flex items-center gap-1">
-                    <button
-                      onClick={() => onViewStudentDetails(summary)}
-                      title="View Details"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-indigo-600 hover:bg-slate-100 transition-colors"
-                    >
-                      <Eye className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => onEditStudent(summary)}
-                      title="Edit Student"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-amber-600 hover:bg-slate-100 transition-colors"
-                    >
-                      <Edit2 className="w-4 h-4" />
-                    </button>
-                    <button
-                      onClick={() => student.id && onDeleteStudent(student.id, student.name)}
-                      title="Delete Student"
-                      className="p-1.5 rounded-lg text-slate-500 hover:text-rose-600 hover:bg-slate-100 transition-colors"
-                    >
-                      <Trash2 className="w-4 h-4" />
-                    </button>
-                  </div>
-
-                  <button
-                    onClick={() => onOpenCollectFee(summary)}
-                    className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-bold rounded-lg bg-emerald-600 text-white hover:bg-emerald-700 shadow-2xs transition-colors"
-                  >
-                    <CreditCard className="w-3.5 h-3.5" />
-                    Collect Fee
-                  </button>
-                </div>
-              </div>
-            );
-          })}
+            value={sort}
+            set={setSort}
+          />
+          {pending && (
+            <Select label="Due" list={['Any date', 'Due today', 'Overdue']} value={when} set={setWhen} />
+          )}
+          <button className="soft" onClick={clear}>
+            Clear filters
+          </button>
         </div>
       )}
-    </div>
-  );
-};
+      {!list.length && (
+        <section className="card">
+          <h2>{v.accounts.length ? 'No matches' : 'No students yet'}</h2>
+          {v.accounts.length ? (
+            <button className="soft" onClick={clear}>
+              Clear filters
+            </button>
+          ) : (
+            <button className="primary" onClick={() => show({ kind: 'student' })}>
+              <Plus />
+              Add student
+            </button>
+          )}
+        </section>
+      )}
+      <div className="directory">
+        <div className="stack">
+          {list.map((a) => {
+            const id = a.p.id
+            return (
+              <section key={id} className="card">
+                <button
+                  className="row"
+                  onClick={() =>
+                    !pending && matchMedia('(min-width:1024px)').matches
+                      ? setDetail(id)
+                      : go('profile/' + id)
+                  }
+                >
+                  <Identity p={a.p} />
+                  <ChevronRight size={19} />
+                </button>
+                {pending ? (
+                  <>
+                    <Pair label="Oldest unpaid">{fmt(a.debt[0].due)}</Pair>
+                    <Pair label="Total due">{money(a.balance)}</Pair>
+                    <details>
+                      <summary>
+                        {a.debt.length} unpaid month{a.debt.length === 1 ? '' : 's'}
+                      </summary>
+                      {a.debt.map((l) => (
+                        <Pair key={l.n} label={fmt(l.due)}>
+                          {money(l.amount)}
+                        </Pair>
+                      ))}
+                    </details>
+                    <div className="actions">
+                      <button className="soft" onClick={() => show({ kind: 'remind', id, soon: false })}>
+                        Remind
+                      </button>
+                      <button className="primary" onClick={() => show({ kind: 'pay', id })}>
+                        Collect
+                      </button>
+                    </div>
+                  </>
+                ) : (
+                  <>
+                    <small>
+                      Admitted {fmt(a.p.admissionDate)} · Next due {fmt(a.next)}
+                    </small>
+                    <div className="row">
+                      <Tag text={a.status} />
+                      <b>{money(a.balance)}</b>
+                    </div>
+                  </>
+                )}
+              </section>
+            )
+          })}
+        </div>
+        {list.length > 0 && (
+          <aside className="stack">
+            <StudentDetails id={list.find((a) => a.p.id === detail)?.p.id || list[0].p.id} inline />
+          </aside>
+        )}
+      </div>
+    </>
+  )
+}

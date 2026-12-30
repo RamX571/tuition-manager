@@ -1,179 +1,194 @@
-import React, { useState, useEffect } from 'react';
-import { X, UserPlus, Save, Calendar, User, IndianRupee } from 'lucide-react';
-import type { Student } from '../types';
-import { formatDateISO } from '../utils/feeCalculations';
+import { useState } from 'react'
+import { Check } from 'lucide-react'
+import { account, code, due, fmt, money, now, rate, tidy, valid } from '../utils/feeCalculations'
+import { Pair, Sheet, useApp } from './shared'
 
-interface AddStudentModalProps {
-  isOpen: boolean;
-  onClose: () => void;
-  onSave: (student: Omit<Student, 'id' | 'createdAt'>, studentId?: number) => Promise<void>;
-  editStudent?: Student | null;
-}
-
-export const AddStudentModal: React.FC<AddStudentModalProps> = ({
-  isOpen,
-  onClose,
-  onSave,
-  editStudent
-}) => {
-  const [name, setName] = useState('');
-  const [admissionDate, setAdmissionDate] = useState(formatDateISO(new Date()));
-  const [monthlyFee, setMonthlyFee] = useState<number | string>(1500);
-  const [notes, setNotes] = useState('');
-  const [isSubmitting, setIsSubmitting] = useState(false);
-
-  useEffect(() => {
-    if (editStudent) {
-      setName(editStudent.name);
-      setAdmissionDate(editStudent.admissionDate);
-      setMonthlyFee(editStudent.monthlyFee);
-      setNotes(editStudent.notes || '');
-    } else {
-      setName('');
-      setAdmissionDate(formatDateISO(new Date()));
-      setMonthlyFee(1500);
-      setNotes('');
+export function AddStudentModal({ id }: { id?: number }) {
+  const { v, data, save, go, close, busy, notify } = useApp()
+  const a = v.accounts.find((x) => x.p.id === id),
+    p = a?.p
+  const [name, setName] = useState(p?.name || '')
+  const [village, setVillage] = useState(p?.village || '')
+  const [date, setDate] = useState(p?.admissionDate || v.day)
+  const [step, setStep] = useState<'edit' | 'delete' | 'stop'>('edit')
+  const [tried, setTried] = useState(false)
+  const locked = p && (p.stop || data.payments.some((r) => r.studentId === p.id))
+  const validDate = valid(date) && date <= v.day
+  const duplicate = data.students.find(
+    (s) =>
+      s.id !== id &&
+      tidy(s.name) === tidy(name) &&
+      tidy(s.village) === tidy(village) &&
+      s.admissionDate === date,
+  )
+  const values = { name: name.trim(), village: village.trim(), admissionDate: date }
+  const preview =
+    validDate && !locked
+      ? account(
+          { ...values, historicalFee: p?.historicalFee, id: 0, createdAt: now() },
+          [],
+          v.meta,
+          v.day,
+        )
+      : null
+  async function submit() {
+    setTried(true)
+    if (!values.name || !values.village || !validDate) return
+    let saved = id
+    const result = await save((l) => {
+      if (p) {
+        const student = l.students.find((s) => s.id === id)!
+        Object.assign(student, values, { admissionDate: locked ? p.admissionDate : date })
+        if (date !== p.admissionDate) l.meta.read = l.meta.read.filter((k) => !k.startsWith(id + '/'))
+      } else {
+        saved = ++l.meta.lastId
+        l.students.push({ ...values, id: saved, createdAt: now() })
+      }
+    })
+    if (result) {
+      if (p) close()
+      else go('profile/' + saved)
+      notify(p ? 'Student updated' : 'Student saved')
     }
-  }, [editStudent, isOpen]);
-
-  if (!isOpen) return null;
-
-  const handleSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    if (!name.trim()) return;
-
-    try {
-      setIsSubmitting(true);
-      await onSave(
-        {
-          name: name.trim(),
-          admissionDate,
-          monthlyFee: Number(monthlyFee) || 0,
-          notes: notes.trim(),
-          active: true
-        },
-        editStudent?.id
-      );
-      onClose();
-    } finally {
-      setIsSubmitting(false);
-    }
-  };
-
-  return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-900/50 backdrop-blur-xs overflow-y-auto">
-      <div className="bg-white rounded-2xl border border-slate-200 shadow-xl w-full max-w-md overflow-hidden my-8">
-        {/* Modal Header */}
-        <div className="flex items-center justify-between px-6 py-4 border-b border-slate-100 bg-slate-50/50">
-          <div className="flex items-center gap-2">
-            <div className="w-8 h-8 rounded-lg bg-indigo-50 text-indigo-600 flex items-center justify-center">
-              <UserPlus className="w-4 h-4" />
-            </div>
-            <h3 className="text-base font-bold text-slate-900">
-              {editStudent ? 'Edit Student' : 'Add New Student'}
-            </h3>
-          </div>
-          <button
-            onClick={onClose}
-            className="p-1 rounded-lg text-slate-400 hover:text-slate-600 hover:bg-slate-100 transition-colors"
-          >
-            <X className="w-5 h-5" />
-          </button>
-        </div>
-
-        {/* Form Body */}
-        <form onSubmit={handleSubmit} className="p-6 space-y-4">
-          {/* Student Name */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Student Full Name *
-            </label>
-            <div className="relative">
-              <User className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="text"
-                required
-                value={name}
-                onChange={e => setName(e.target.value)}
-                placeholder="Student ka naam likhein..."
-                className="w-full pl-9 pr-3 py-2.5 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white font-semibold"
-              />
-            </div>
-          </div>
-
-          {/* Admission Date */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Admission Date *
-            </label>
-            <div className="relative">
-              <Calendar className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="date"
-                required
-                value={admissionDate}
-                onChange={e => setAdmissionDate(e.target.value)}
-                className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white"
-              />
-            </div>
-            <p className="text-2xs text-slate-400 mt-1">
-              Har 1 month baad is date se fee due calculate hogi
+  }
+  if (id && !a) return <Sheet title="Student unavailable">Check the directory.</Sheet>
+  if (step !== 'edit' && a && p) {
+    const remove = step === 'delete'
+    const blocked = !remove && a.advance > 0
+    return (
+      <Sheet title={remove ? 'Delete student?' : 'Deactivate student?'} onBack={() => setStep('edit')}>
+        <b>
+          {p.name} · {code(p.id)}
+        </b>
+        {remove ? (
+          <p>Permanently remove this accidental record? Its ID will stay retired.</p>
+        ) : (
+          <>
+            <Pair label="Stop date">{fmt(v.day)}</Pair>
+            <Pair label="Final debt">{money(a.balance)}</Pair>
+            <p>
+              {blocked
+                ? 'Review prepaid receipt ' +
+                  a.prepaid[0].receipt?.receiptNumber +
+                  ' before deactivating.'
+                : 'Fees through today remain due. No new cycles will be added.'}
             </p>
+          </>
+        )}
+        {!blocked && (
+          <button
+            className="danger"
+            disabled={busy}
+            onClick={async () => {
+              const result = await save((l) => {
+                if (remove) {
+                  if (a.balance || locked) throw Error('This record has a payment history or debt.')
+                  l.students = l.students.filter((s) => s.id !== id)
+                  l.meta.read = l.meta.read.filter((k) => !k.startsWith(id + '/'))
+                } else l.students.find((s) => s.id === id)!.stop = v.day
+              })
+              if (result) {
+                if (remove) go('students')
+                else close()
+              }
+            }}
+          >
+            {remove ? 'Delete ' + code(p.id) : 'Confirm deactivation'}
+          </button>
+        )}
+        <button className="soft" onClick={() => setStep('edit')}>
+          Cancel
+        </button>
+      </Sheet>
+    )
+  }
+  return (
+    <Sheet title={p ? 'Edit student' : 'Add Student'}>
+      <form
+        className="stack"
+        onSubmit={(e) => {
+          e.preventDefault()
+          submit()
+        }}
+        noValidate
+      >
+        <label>
+          Student Name
+          <input
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Full name"
+            required
+          />
+        </label>
+        {tried && !name.trim() && <small role="alert">Enter a name</small>}
+        <label>
+          Village
+          <input
+            list="villages"
+            value={village}
+            onChange={(e) => setVillage(e.target.value)}
+            placeholder="Village name"
+            required
+          />
+        </label>
+        <datalist id="villages">
+          {Array.from(new Set(data.students.map((s) => s.village))).map((x) => (
+            <option key={x} value={x} />
+          ))}
+        </datalist>
+        {tried && !village.trim() && <small role="alert">Enter a village</small>}
+        <label>
+          Admission Date
+          <input
+            type="date"
+            value={date}
+            max={v.day}
+            disabled={!!locked}
+            onChange={(e) => setDate(e.target.value)}
+          />
+        </label>
+        {locked && <small>Date locked to preserve enrollment and payment history.</small>}
+        {!validDate && <small role="alert">Choose a valid admission date</small>}
+        <Pair label="Monthly Fees">{money(rate(v.meta, v.day))} · Fixed</Pair>
+        {preview && (
+          <div className="inset">
+            <Pair label="First due">{fmt(due(date))}</Pair>
+            <Pair label="Completed months">{preview.matured.length}</Pair>
+            <Pair label="Amount due">{money(preview.balance)}</Pair>
+            {p && a && p.admissionDate !== date && (
+              <small>
+                Previously due {fmt(due(p.admissionDate))}. Balance was {money(a.balance)}. Active
+                reminders change from {a.alerts.length} to {preview.alerts.length}.
+              </small>
+            )}
           </div>
-
-          {/* Monthly Fee */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Monthly Fee (₹) *
-            </label>
-            <div className="relative">
-              <IndianRupee className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
-              <input
-                type="number"
-                required
-                min="0"
-                value={monthlyFee}
-                onChange={e => setMonthlyFee(e.target.value)}
-                placeholder="1500"
-                className="w-full pl-9 pr-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white font-bold text-slate-900"
-              />
-            </div>
-          </div>
-
-          {/* Notes (Optional) */}
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1.5">
-              Notes (Optional)
-            </label>
-            <textarea
-              rows={2}
-              value={notes}
-              onChange={e => setNotes(e.target.value)}
-              placeholder="Koi extra note ya remark..."
-              className="w-full px-3 py-2 text-sm bg-slate-50 border border-slate-200 rounded-xl focus:outline-none focus:ring-2 focus:ring-indigo-500 focus:bg-white resize-none"
-            />
-          </div>
-
-          {/* Form Actions */}
-          <div className="flex items-center justify-end gap-3 pt-3 border-t border-slate-100">
-            <button
-              type="button"
-              onClick={onClose}
-              className="px-4 py-2 text-xs font-semibold rounded-xl text-slate-600 hover:bg-slate-100 transition-colors"
-            >
-              Cancel
+        )}
+        {duplicate && (
+          <div className="inset">
+            Matching admission found · {code(duplicate.id)}
+            <button type="button" className="link" onClick={() => go('profile/' + duplicate.id)}>
+              View existing
             </button>
-            <button
-              type="submit"
-              disabled={isSubmitting}
-              className="inline-flex items-center gap-2 px-5 py-2.5 text-xs font-bold rounded-xl bg-indigo-600 text-white hover:bg-indigo-700 disabled:opacity-50 transition-colors shadow-2xs"
-            >
-              <Save className="w-4 h-4" />
-              {editStudent ? 'Update Student' : 'Save Student'}
-            </button>
           </div>
-        </form>
-      </div>
-    </div>
-  );
-};
+        )}
+        <button className="primary" disabled={busy}>
+          <Check />
+          {p ? 'Save changes' : duplicate ? 'Add anyway' : 'Save Student'}
+        </button>
+      </form>
+      {a && !a.p.stop && (
+        <>
+          <button className="soft" onClick={() => setStep('stop')}>
+            Deactivate student
+          </button>
+          {!locked && !a.balance && (
+            <button className="danger" onClick={() => setStep('delete')}>
+              Delete accidental record
+            </button>
+          )}
+        </>
+      )}
+    </Sheet>
+  )
+}

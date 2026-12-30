@@ -1,35 +1,15 @@
-import React from 'react';
-import ReactDOM from 'react-dom/client';
-import { App } from './App';
-import './index.css';
+import { StrictMode } from 'react'
+import { createRoot } from 'react-dom/client'
+import { App } from './App'
+import './index.css'
 
-// Register Service Worker with explicit scope
-if ('serviceWorker' in navigator) {
-  window.addEventListener('load', () => {
-    navigator.serviceWorker
-      .register('/tuition-manager/sw.js', { scope: '/tuition-manager/' })
-      .then((reg) => {
-        reg.update();
-      })
-      .catch((err) => {
-        console.warn('SW registration skipped:', err);
-      });
-  });
+if (import.meta.env.PROD && 'serviceWorker' in navigator) {
+  navigator.serviceWorker
+    .register(import.meta.env.BASE_URL + 'sw.js')
+    .catch(() => console.warn('Offline access unavailable'))
 }
-
-// Clean old caches
-if ('caches' in window) {
-  caches.keys().then((names) => {
-    for (const name of names) {
-      if (name.startsWith('tuition-manager-') && name !== 'tuition-manager-v5') {
-        caches.delete(name);
-      }
-    }
-  });
-}
-
-ReactDOM.createRoot(document.getElementById('root') as HTMLElement).render(
-  <React.StrictMode>
+createRoot(document.getElementById('root')!).render(
+  <StrictMode>
     <App />
-  </React.StrictMode>
-);
+  </StrictMode>,
+)

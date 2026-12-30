@@ -1,166 +1,421 @@
-import React, { useState } from 'react';
-import { Download, Upload, Trash2, CheckCircle2, AlertTriangle, ShieldCheck } from 'lucide-react';
-import { db, clearAllData } from '../db/database';
+import { useEffect, useState } from 'react'
+import { DatabaseBackup, Download, Upload } from 'lucide-react'
+import { parseBackup, snapshot } from '../db/backup'
+import {
+  due,
+  fmt,
+  fresh,
+  money,
+  monthGap,
+  now,
+  offset,
+  overview,
+  rate,
+  timestamp,
+  valid,
+} from '../utils/feeCalculations'
+import type { Ledger, Settings as Preferences } from '../types'
+import { Choices, Pair, Sheet, useApp } from './shared'
 
-interface BackupModalProps {
-  onDataChanged: () => void;
+interface InstallPrompt extends Event {
+  prompt: () => Promise<void>
+}
+function Installation() {
+  const [prompt, setPrompt] = useState<InstallPrompt>()
+  const [offline, setOffline] = useState(false)
+  const [update, setUpdate] = useState<ServiceWorker>()
+  useEffect(() => {
+    const handle = (e: Event) => {
+      e.preventDefault()
+      setPrompt(e as InstallPrompt)
+    }
+    window.addEventListener('beforeinstallprompt', handle)
+    if ('serviceWorker' in navigator)
+      navigator.serviceWorker.ready.then((reg) => {
+        setOffline(!!reg.active)
+        const waiting = () => {
+          if (reg.waiting) setUpdate(reg.waiting)
+        }
+        waiting()
+        reg.addEventListener('updatefound', () =>
+          reg.installing?.addEventListener('statechange', waiting),
+        )
+      })
+    return () => window.removeEventListener('beforeinstallprompt', handle)
+  }, [])
+  return (
+    <>
+      <Pair label="Offline access">{offline ? 'Ready' : 'Not ready'}</Pair>
+      {prompt ? (
+        <button
+          className="soft"
+          onClick={async () => {
+            await prompt.prompt()
+            setPrompt(undefined)
+          }}
+        >
+          Install app
+        </button>
+      ) : (
+        <small>Use your browser’s Install or Add to Home Screen option where supported.</small>
+      )}
+      {update && (
+        <button
+          className="soft"
+          onClick={() => {
+            navigator.serviceWorker.addEventListener('controllerchange', () => location.reload(), {
+              once: true,
+            })
+            update.postMessage('activate')
+          }}
+        >
+          Update ready · Reload
+        </button>
+      )}
+    </>
+  )
 }
 
-export const BackupModal: React.FC<BackupModalProps> = ({ onDataChanged }) => {
-  const [statusMessage, setStatusMessage] = useState<{ text: string; type: 'success' | 'error' } | null>(null);
-
-  const handleExport = async () => {
-    try {
-      const students = await db.students.toArray();
-      const payments = await db.payments.toArray();
-
-      const backupData = {
-        version: 1,
-        exportedAt: new Date().toISOString(),
-        students,
-        payments
-      };
-
-      const blob = new Blob([JSON.stringify(backupData, null, 2)], { type: 'application/json' });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `tuition_manager_backup_${new Date().toISOString().slice(0, 10)}.json`;
-      document.body.appendChild(a);
-      a.click();
-      document.body.removeChild(a);
-      URL.revokeObjectURL(url);
-
-      setStatusMessage({ text: 'Backup file successfully downloaded!', type: 'success' });
-    } catch (err) {
-      setStatusMessage({ text: 'Failed to export backup: ' + String(err), type: 'error' });
-    }
-  };
-
-  const handleImport = async (e: React.ChangeEvent<HTMLInputElement>) => {
-    const file = e.target.files?.[0];
-    if (!file) return;
-
-    try {
-      const text = await file.text();
-      const data = JSON.parse(text);
-
-      if (!data.students || !data.payments) {
-        throw new Error('Invalid backup file format.');
-      }
-
-      await db.transaction('rw', db.students, db.payments, async () => {
-        await db.students.clear();
-        await db.payments.clear();
-        await db.students.bulkAdd(data.students);
-        await db.payments.bulkAdd(data.payments);
-      });
-
-      setStatusMessage({ text: 'Data successfully restored from backup!', type: 'success' });
-      onDataChanged();
-    } catch (err) {
-      setStatusMessage({ text: 'Failed to restore: ' + String(err), type: 'error' });
-    } finally {
-      e.target.value = '';
-    }
-  };
-
-  const handleClearAllData = async () => {
-    if (confirm('Kya aap sach me sara student aur fee data delete karna chahte hain?')) {
-      await clearAllData();
-      setStatusMessage({ text: 'All data deleted successfully!', type: 'success' });
-      onDataChanged();
-    }
-  };
-
+export function Settings() {
+  const { v, go, show, save, busy } = useApp()
+  const s = v.meta.settings
+  const change = (patch: Partial<Preferences>) =>
+    save((l) => {
+      Object.assign(l.meta.settings, patch)
+    })
+  const toggle = (key: 'solid' | 'still' | 'tomorrow' | 'today', label: string) => (
+    <button
+      className="row switch"
+      disabled={busy}
+      role="switch"
+      aria-checked={s[key]}
+      onClick={() => change({ [key]: !s[key] })}
+    >
+      {label}
+      <span />
+    </button>
+  )
   return (
-    <div className="space-y-6 max-w-3xl mx-auto">
-      <div>
-        <h2 className="text-xl font-bold text-slate-900">Data Backup & Privacy</h2>
-        <p className="text-xs text-slate-500">
-          Aapka sara tuition data 100% offline aapke phone me safely save rehta hai. Yaha se data export ya restore karein.
-        </p>
-      </div>
-
-      {statusMessage && (
-        <div
-          className={`p-3.5 rounded-xl text-xs font-semibold flex items-center gap-2 ${
-            statusMessage.type === 'success'
-              ? 'bg-emerald-50 text-emerald-800 border border-emerald-200'
-              : 'bg-rose-50 text-rose-800 border border-rose-200'
-          }`}
-        >
-          {statusMessage.type === 'success' ? (
-            <CheckCircle2 className="w-4 h-4 text-emerald-600" />
-          ) : (
-            <AlertTriangle className="w-4 h-4 text-rose-600" />
-          )}
-          {statusMessage.text}
-        </div>
-      )}
-
-      {/* Grid of backup options */}
-      <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
-        {/* Export Card */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-3">
-          <div className="w-10 h-10 rounded-xl bg-indigo-50 text-indigo-600 flex items-center justify-center">
-            <Download className="w-5 h-5" />
-          </div>
-          <h3 className="text-base font-bold text-slate-900">Export Backup (JSON)</h3>
-          <p className="text-xs text-slate-500">
-            Download your full student directory, fee payment history, and records as a safe JSON file.
-          </p>
-          <button
-            onClick={handleExport}
-            className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-indigo-600 text-white font-bold text-xs hover:bg-indigo-700 transition-colors shadow-2xs"
-          >
-            <Download className="w-4 h-4" />
-            Download Backup File
+    <div className="columns">
+      <div className="stack">
+        <section className="card">
+          <h2>Tuition</h2>
+          <Pair label="Tuition name">{s.tuition || 'Not set'}</Pair>
+          <Pair label="Teacher">{s.teacher || 'Not set'}</Pair>
+          <button className="link" onClick={() => show({ kind: 'signature' })}>
+            Edit signature
           </button>
-        </div>
-
-        {/* Restore Card */}
-        <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-3">
-          <div className="w-10 h-10 rounded-xl bg-emerald-50 text-emerald-600 flex items-center justify-center">
-            <Upload className="w-5 h-5" />
-          </div>
-          <h3 className="text-base font-bold text-slate-900">Restore from Backup</h3>
-          <p className="text-xs text-slate-500">
-            Restore previously exported data. Yeh aapke purane records ko naye file se replace karega.
-          </p>
-          <label className="w-full inline-flex items-center justify-center gap-2 py-2.5 px-4 rounded-xl bg-emerald-600 text-white font-bold text-xs hover:bg-emerald-700 transition-colors shadow-2xs cursor-pointer">
-            <Upload className="w-4 h-4" />
-            <span>Select Backup File</span>
-            <input type="file" accept=".json" onChange={handleImport} className="hidden" />
-          </label>
-        </div>
-      </div>
-
-      {/* Privacy Guarantee & Clear Data */}
-      <div className="bg-white rounded-2xl border border-slate-200/80 p-5 shadow-2xs space-y-3">
-        <div className="flex items-start gap-3">
-          <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-600 flex items-center justify-center shrink-0">
-            <ShieldCheck className="w-5 h-5 text-emerald-600" />
-          </div>
-          <div className="flex-1">
-            <h4 className="text-sm font-bold text-slate-900">100% Offline & Private</h4>
-            <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">
-              Koi bhi student ya fee data kisi external server par send nahi hota. Har data IndexedDB browser storage me rehta hai.
-            </p>
-          </div>
-        </div>
-
-        <div className="pt-3 border-t border-slate-100 flex items-center justify-between">
-          <span className="text-xs text-rose-500 font-medium">Danger Zone: Data reset karna chahein?</span>
-          <button
-            onClick={handleClearAllData}
-            className="inline-flex items-center gap-1.5 px-3 py-1.5 text-xs font-semibold rounded-lg text-rose-600 hover:text-white hover:bg-rose-600 border border-rose-200 transition-colors"
-          >
-            <Trash2 className="w-3.5 h-3.5" />
-            Delete All Records
+          <Pair label="Monthly fee">{money(rate(v.meta, v.day))}</Pair>
+          {v.meta.schedule.map((r) => (
+            <Pair key={r.start} label={'From ' + fmt(r.start)}>
+              {money(r.rate)}
+            </Pair>
+          ))}
+          <button className="soft" onClick={() => show({ kind: 'rate' })}>
+            Schedule fee change
           </button>
-        </div>
+        </section>
+        <section className="card">
+          <h2>Appearance</h2>
+          <Choices
+            list={['System', 'Light', 'Dark']}
+            value={s.theme}
+            set={(x) => change({ theme: x as Preferences['theme'] })}
+          />
+          <div className="inset">
+            <small>This Month</small>
+            <h2>{money(v.month)}</h2>
+          </div>
+          {toggle('solid', 'Reduce transparency')}
+          {toggle('still', 'Reduce motion')}
+        </section>
+      </div>
+      <div className="stack">
+        <section className="card">
+          <h2>In-app reminders</h2>
+          {toggle('tomorrow', 'Tomorrow')}
+          {toggle('today', 'Due today')}
+          <p>
+            Muting reminders keeps fees due. Check the app daily. Alerts may be missed while it’s closed.
+          </p>
+        </section>
+        <section className="card">
+          <h2>Local data</h2>
+          <p>
+            Records stay in this browser. Anyone with access to it can read them. Keep a private backup
+            before clearing site data or changing devices.
+          </p>
+          <Pair label="Last export">{timestamp(v.meta.backup)}</Pair>
+          <button className="primary" onClick={() => go('backup')}>
+            <DatabaseBackup />
+            Backup and restore
+          </button>
+          <button className="danger" onClick={() => show({ kind: 'reset' })}>
+            Reset data
+          </button>
+        </section>
+        <section className="card">
+          <h2>Tuition Manager</h2>
+          <small>Version 2.0 · Asia/Kolkata</small>
+          <Installation />
+        </section>
       </div>
     </div>
-  );
-};
+  )
+}
+
+export function Signature() {
+  const { v, close, save, busy } = useApp()
+  const [teacher, setTeacher] = useState(v.meta.settings.teacher)
+  const [tuition, setTuition] = useState(v.meta.settings.tuition)
+  return (
+    <Sheet title="Message signature">
+      <label>
+        Tuition name
+        <input value={tuition} onChange={(e) => setTuition(e.target.value)} />
+      </label>
+      <label>
+        Teacher label
+        <input value={teacher} onChange={(e) => setTeacher(e.target.value)} />
+      </label>
+      <button
+        className="primary"
+        disabled={busy}
+        onClick={async () => {
+          if (
+            await save((l) => {
+              l.meta.settings.teacher = teacher.trim()
+              l.meta.settings.tuition = tuition.trim()
+            })
+          )
+            close()
+        }}
+      >
+        Save signature
+      </button>
+    </Sheet>
+  )
+}
+
+export function RateForm() {
+  const { v, save, close, busy } = useApp()
+  const [amount, setAmount] = useState(String(rate(v.meta, v.day)))
+  const [start, setStart] = useState(offset(v.day, 1))
+  const ok =
+    valid(start) &&
+    start > v.day &&
+    !v.meta.schedule.some((s) => s.start === start) &&
+    /^\d+$/.test(amount) &&
+    Number.isSafeInteger(+amount) &&
+    +amount > 0
+  const starts = ok
+    ? v.accounts
+        .filter((a) => !a.p.stop)
+        .map((a) => {
+          let n = monthGap(a.p.admissionDate, start)
+          if (due(a.p.admissionDate, n) < start) n++
+          while (a.prepaid.some((l) => l.n === n + 1)) n++
+          return { p: a.p, date: due(a.p.admissionDate, n) }
+        })
+        .filter((s) => !v.meta.schedule.some((r) => r.start > start && r.start <= s.date))
+        .sort((a, b) => a.date.localeCompare(b.date))
+    : []
+  return (
+    <Sheet title="Shared monthly fee">
+      <label>
+        Monthly fee (₹)
+        <input inputMode="numeric" value={amount} onChange={(e) => setAmount(e.target.value)} />
+      </label>
+      <label>
+        Effective date
+        <input
+          type="date"
+          min={offset(v.day, 1)}
+          value={start}
+          onChange={(e) => setStart(e.target.value)}
+        />
+      </label>
+      <p>
+        The new price applies to service periods starting on or after this date. Existing debt and
+        prepaid months keep their prices.
+      </p>
+      {ok ? (
+        <>
+          <h3>First affected service starts</h3>
+          {starts.slice(0, 5).map((x) => (
+            <Pair key={x.p.id} label={x.p.name}>
+              {fmt(x.date)}
+            </Pair>
+          ))}
+          {!starts.length && <p>No current student affected.</p>}
+          <button
+            className="primary"
+            disabled={busy}
+            onClick={async () => {
+              if (
+                await save((l) => {
+                  l.meta.schedule.push({ start, rate: +amount })
+                  l.meta.schedule.sort((a, b) => a.start.localeCompare(b.start))
+                })
+              )
+                close()
+            }}
+          >
+            Confirm {money(+amount)} per month
+          </button>
+        </>
+      ) : (
+        <p role="alert">Choose a positive whole amount and an unused future date.</p>
+      )}
+    </Sheet>
+  )
+}
+
+function Export({ done }: { done?: () => void }) {
+  const { data, v, save, busy, notify } = useApp()
+  async function download() {
+    const url = URL.createObjectURL(new Blob([snapshot(data)], { type: 'application/json' }))
+    const link = document.createElement('a')
+    link.href = url
+    link.download = 'tuition-manager-' + v.day + '.json'
+    document.body.appendChild(link)
+    link.click()
+    link.remove()
+    window.setTimeout(() => URL.revokeObjectURL(url), 30000)
+    if (
+      await save((l) => {
+        l.meta.backup = now()
+      })
+    ) {
+      done?.()
+      notify('Export requested. Check your downloads.')
+    }
+  }
+  return (
+    <button className="soft" disabled={busy} onClick={download}>
+      <Download />
+      Back up current records
+    </button>
+  )
+}
+export function Backup() {
+  const { v, show } = useApp()
+  const [error, setError] = useState('')
+  return (
+    <>
+      <section className="card">
+        <h2>Export backup</h2>
+        <Pair label="Students">{v.accounts.length}</Pair>
+        <Pair label="Receipts">{v.payments.length}</Pair>
+        <Pair label="Last export">{timestamp(v.meta.backup)}</Pair>
+        <p>
+          Back up weekly. Anyone with the JSON file can read these records. Store it privately and check
+          that the download finished.
+        </p>
+        <Export />
+      </section>
+      <section className="card">
+        <h2>Restore backup</h2>
+        <Pair label="Last restore">{timestamp(v.meta.restored)}</Pair>
+        <p>Choose a file to check it and compare totals before replacing local records.</p>
+        <label className="primary upload">
+          <Upload />
+          Choose backup
+          <input
+            type="file"
+            accept=".json,application/json"
+            onChange={async (e) => {
+              const file = e.target.files?.[0]
+              e.target.value = ''
+              if (!file) return
+              setError('')
+              try {
+                show({ kind: 'restore', data: parseBackup(await file.text(), v.day) })
+              } catch (err) {
+                setError(
+                  (err instanceof Error && err.message.startsWith('Invalid backup')
+                    ? err.message
+                    : 'Invalid backup file.') + ' No records changed.',
+                )
+              }
+            }}
+          />
+        </label>
+        {error && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+      </section>
+    </>
+  )
+}
+
+export function Replace({ next }: { next?: Ledger }) {
+  const { v, save, busy, go, notify } = useApp()
+  const [confirm, setConfirm] = useState(false)
+  const [saved, setSaved] = useState(false)
+  const [word, setWord] = useState('')
+  const imported = next && overview(next, v.day)
+  async function replace() {
+    const result = await save((l) => {
+      if (next) Object.assign(l, structuredClone(next))
+      else Object.assign(l, { students: [], payments: [], meta: fresh() })
+      if (next) l.meta.restored = now()
+    })
+    if (result) {
+      go('home')
+      notify(next ? 'Backup restored' : 'Records reset')
+    }
+  }
+  const row = (label: string, x: string | number, y: string | number) => (
+    <div className="compare">
+      <span>{label}</span>
+      <b>{x}</b>
+      <b>{y}</b>
+    </div>
+  )
+  return (
+    <Sheet title={next ? 'Review backup' : 'Reset data'}>
+      {imported && (
+        <>
+          <p>Both totals use {fmt(v.day)}.</p>
+          {row('', 'Current', 'Backup')}
+          {row('Students', v.accounts.length, imported.accounts.length)}
+          {row('Received', money(v.all), money(imported.all))}
+          {row('Due', money(v.balance), money(imported.balance))}
+        </>
+      )}
+      <p>
+        {next
+          ? 'Restoring replaces the full list. Records will not be merged.'
+          : 'Export your records and verify the backup before resetting. All local data will be removed.'}
+      </p>
+      <Export done={() => setSaved(true)} />
+      {next ? (
+        confirm ? (
+          <>
+            <b>Overwrite all current records?</b>
+            <button className="danger" disabled={busy} onClick={replace}>
+              Replace local records
+            </button>
+          </>
+        ) : (
+          <button className="primary" disabled={busy} onClick={() => setConfirm(true)}>
+            Review replacement
+          </button>
+        )
+      ) : (
+        <>
+          <label>
+            Type RESET
+            <input disabled={!saved} value={word} onChange={(e) => setWord(e.target.value)} />
+          </label>
+          <button className="danger" disabled={busy || !saved || word !== 'RESET'} onClick={replace}>
+            Reset data
+          </button>
+        </>
+      )}
+    </Sheet>
+  )
+}
